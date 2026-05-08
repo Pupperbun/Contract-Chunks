@@ -53,55 +53,65 @@ function targetUrl(input) {
 }
 
 /**
- * Run inside the browser: split the live DOM by heading level and
- * return a list of { title, html } where `html` is a complete
- * standalone document for that section.
+ * Run inside the browser: split the live DOM by heading level using
+ * Range.cloneContents so we capture a flat slice between consecutive
+ * headings even when they are nested inside other containers.
+ * Returns [{ title, html }] where `html` is a complete standalone doc.
  */
 function splitInPage(level) {
   const body = document.body;
   if (!body) return [];
 
-  const isHeading = (n) =>
-    n && n.nodeType === 1 && n.tagName && n.tagName.toLowerCase() === level;
+  const escAttr = (s) => String(s || "").replace(/"/g, "&quot;");
+  const escText = (s) =>
+    String(s || "").replace(/[<&>]/g, (c) =>
+      ({ "<": "&lt;", "&": "&amp;", ">": "&gt;" }[c])
+    );
 
+  const headings = Array.from(document.querySelectorAll(level));
   const groups = [];
-  let current = { title: "intro", nodes: [] };
-  for (const node of Array.from(body.childNodes)) {
-    if (isHeading(node)) {
-      if (current.nodes.length) groups.push(current);
-      const title = (node.textContent || "").replace(/\s+/g, " ").trim() || "section";
-      current = { title, nodes: [node] };
-    } else {
-      current.nodes.push(node);
-    }
-  }
-  if (current.nodes.length) groups.push(current);
 
-  // Drop empty leading "intro"
-  if (groups.length && groups[0].title === "intro") {
-    const txt = groups[0].nodes
-      .map((n) => (n.textContent || "").trim())
-      .join("");
-    if (!txt) groups.shift();
+  // Optional intro: from start of body to the first heading
+  if (headings.length === 0) {
+    groups.push({ title: "document", html: body.innerHTML });
+  } else {
+    const introRange = document.createRange();
+    introRange.setStart(body, 0);
+    introRange.setEndBefore(headings[0]);
+    const introFrag = introRange.cloneContents();
+    const introWrap = document.createElement("div");
+    introWrap.appendChild(introFrag);
+    if (introWrap.textContent && introWrap.textContent.trim()) {
+      groups.push({ title: "intro", html: introWrap.innerHTML });
+    }
+
+    for (let i = 0; i < headings.length; i++) {
+      const start = headings[i];
+      const end = headings[i + 1];
+      const r = document.createRange();
+      r.setStartBefore(start);
+      if (end) r.setEndBefore(end);
+      else r.setEndAfter(body.lastChild || body);
+      const frag = r.cloneContents();
+      const wrap = document.createElement("div");
+      wrap.appendChild(frag);
+      const title = (start.textContent || "").replace(/\s+/g, " ").trim() || `section-${i + 1}`;
+      groups.push({ title, html: wrap.innerHTML });
+    }
   }
 
   const headHTML = document.head ? document.head.innerHTML : "";
   const bodyAttrs = Array.from(body.attributes)
-    .map((a) => `${a.name}="${(a.value || "").replace(/"/g, "&quot;")}"`)
+    .map((a) => `${a.name}="${escAttr(a.value)}"`)
     .join(" ");
   const htmlAttrs = Array.from(document.documentElement.attributes)
-    .map((a) => `${a.name}="${(a.value || "").replace(/"/g, "&quot;")}"`)
+    .map((a) => `${a.name}="${escAttr(a.value)}"`)
     .join(" ");
 
-  return groups.map((g) => {
-    const sectionHTML = g.nodes
-      .map((n) => (n.nodeType === 1 ? n.outerHTML : (n.textContent || "")))
-      .join("");
-    const html = `<!doctype html><html ${htmlAttrs}><head>${headHTML}<title>${
-      g.title.replace(/[<&>]/g, (c) => ({ "<": "&lt;", "&": "&amp;", ">": "&gt;" }[c]))
-    }</title></head><body ${bodyAttrs}>${sectionHTML}</body></html>`;
-    return { title: g.title, html };
-  });
+  return groups.map((g) => ({
+    title: g.title,
+    html: `<!doctype html><html ${htmlAttrs}><head>${headHTML}<title>${escText(g.title)}</title></head><body ${bodyAttrs}>${g.html}</body></html>`,
+  }));
 }
 
 (async () => {
